@@ -1,0 +1,95 @@
+<!DOCTYPE html><meta charset="utf-8"><body><script type="module">
+// 未撮影のコーデに出す「NO IMAGE」の立体を描く。表と裏が同じ形なので、半周分だけ作る
+const q = new URLSearchParams(location.search), W = 540, H = 1000, N = +q.get('n') || 60, SPP = +q.get('spp') || 400, only = q.get('only');
+const c = document.createElement('canvas'); c.width = W; c.height = H;
+const gl = c.getContext('webgl2', { preserveDrawingBuffer: true }); gl.getExtension('EXT_color_buffer_float'); gl.getExtension('OES_texture_float_linear');
+/* 文字とハンガーの形を、輪郭までの距離に直す。R=文字 G=ハンガー */
+const Q = 3, T = 512 * Q, TH = 720 * Q, U = 1 / T; // 512×720の下絵をQ倍で描く。板の幅=1
+function mask(draw) { const m = document.createElement('canvas'); m.width = T; m.height = TH; const x = m.getContext('2d', { willReadFrequently: true }); x.scale(Q, Q); draw(x); const d = x.getImageData(0, 0, T, TH).data; return Float32Array.from({ length: T * TH }, (_, i) => d[i * 4 + 3] / 255) }
+function edt(on) { // 2段階の厳密な距離変換
+  const f = new Float64Array(T * TH), INF = 1e12; for (let i = 0; i < f.length; i++) f[i] = on(i) ? 0 : INF;
+  const run = (n, get, set) => { const v = new Int32Array(n), z = new Float64Array(n + 1), g = Float64Array.from({ length: n }, (_, i) => get(i)); let k = 0; z[0] = -INF; z[1] = INF;
+    for (let i = 1; i < n; i++) { let s; do { s = (g[i] + i * i - g[v[k]] - v[k] * v[k]) / (2 * i - 2 * v[k]) } while (s <= z[k] && --k > -1); k++; v[k] = i; z[k] = s; z[k + 1] = INF }
+    k = 0; for (let i = 0; i < n; i++) { while (z[k + 1] < i) k++; set(i, (i - v[k]) ** 2 + g[v[k]]) } };
+  for (let x = 0; x < T; x++) run(TH, y => f[y * T + x], (y, r) => f[y * T + x] = r);
+  for (let y = 0; y < TH; y++) run(T, x => f[y * T + x], (x, r) => f[y * T + x] = r);
+  return f }
+const sdf = m => { const a = edt(i => m[i] > .5), b = edt(i => m[i] <= .5); return i => (Math.sqrt(a[i]) - Math.sqrt(b[i])) * U };
+const word = (x, t, width, top) => { x.font = '900 200px "Segoe UI Black","Segoe UI"'; let m = x.measureText(t); const k = 200 * width / (m.actualBoundingBoxLeft + m.actualBoundingBoxRight); x.font = `900 ${k}px "Segoe UI Black","Segoe UI"`; m = x.measureText(t); x.fillText(t, (512 - width) / 2 + m.actualBoundingBoxLeft, top + m.actualBoundingBoxAscent); return top + m.actualBoundingBoxAscent + m.actualBoundingBoxDescent };
+const letters = sdf(mask(x => { const y = word(x, 'NO', 396, 262); word(x, 'IMAGE', 396, y + 30) }));
+const hanger = sdf(mask(x => { x.translate(256 - 12 * 11, 36); x.scale(11, 11); x.lineWidth = 1.75; x.lineCap = x.lineJoin = 'round'; x.stroke(new Path2D('M9.9 5.3a2.1 2.1 0 1 1 3.2 1.8c-.7.45-1.1.9-1.1 1.7v.7M12 9.5c-1.9 1.9-6.4 3.6-8.4 5.4-1.2 1.1-.6 2.9 1 2.9h14.8c1.6 0 2.2-1.8 1-2.9-2-1.8-6.5-3.5-8.4-5.4z')) }));
+const data = new Float32Array(T * TH * 2); for (let i = 0; i < T * TH; i++) { data[i * 2] = letters(i); data[i * 2 + 1] = hanger(i) }
+const tex = (i, w, h, ifmt, fmt, d) => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, w, h, 0, fmt, gl.FLOAT, d); for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, i ? gl.NEAREST : gl.LINEAR); for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE); return t };
+tex(0, T, TH, gl.RG32F, gl.RG, data);
+const VS = `#version 300 es
+void main(){vec2 p=vec2(gl_VertexID%2,gl_VertexID/2)*4.-1.;gl_Position=vec4(p,0,1);}`;
+const FS = `#version 300 es
+precision highp float;precision highp int;
+uniform sampler2D S;uniform vec2 R;uniform float yaw;uniform int seed;out vec4 o;
+uint s;float rnd(){s=s*747796405u+2891336453u;uint w=((s>>((s>>28u)+4u))^s)*277803737u;return float((w>>22u)^w)/4294967296.;}
+const vec3 B=vec3(.5,.65,.115);const float FL=-.78;
+mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
+float ext(float d,float z,float h){vec2 w=vec2(d,z-h)+.012;return min(max(w.x,w.y),0.)+length(max(w,0.))-.012;}
+vec2 map(vec3 p){ // 距離と材質（0=板 1=文字 2=ハンガー）
+ vec2 g=abs(p.xy)-B.xy+.13;float k=length(max(g,0.))+min(max(g.x,g.y),0.)-.13;vec2 j=vec2(k,abs(p.z)-B.z)+.028;float e=length(max(j,0.))+min(max(j.x,j.y),0.)-.028;
+ vec2 x=vec2(p.z<0.?-p.x:p.x,p.y+.05);vec2 c=clamp(x,-vec2(.49,.69),vec2(.49,.69));
+ vec2 t=texture(S,vec2(c.x+.5,.5-c.y/1.40625)).rg+length(x-c);float z=abs(p.z);
+ float H=B.z+.055,l=ext(t.r,z,H),h=ext(t.g,z,H);
+ vec2 r=vec2(e,0);if(l<r.x)r=vec2(l,1);if(h<r.x)r=vec2(h,2);return r;}
+bool hit(vec3 ro,vec3 rd,out vec3 p,out vec3 n,out float m){
+ vec3 b=vec3(.52,.72,.18),i=1./rd,a=(-b-ro)*i,c=(b-ro)*i,l=min(a,c),h=max(a,c);float t=max(max(l.x,max(l.y,l.z)),0.),e=min(h.x,min(h.y,h.z));if(e<t)return false;
+ for(int k=0;k<110;k++){p=ro+rd*t;vec2 d=map(p);if(d.x<.0004){m=d.y;vec2 g=vec2(.0015,-.0015);
+   n=normalize(g.xyy*map(p+g.xyy).x+g.yyx*map(p+g.yyx).x+g.yxy*map(p+g.yxy).x+g.xxx*map(p+g.xxx).x);return true;}
+  t+=d.x*.8;if(t>e)return false;}return false;}
+/* 撮影スタジオの明かり。左上の大きな面、右の細い面、天井 */
+float box(vec3 d,vec3 c,vec3 u,vec2 z,float f){vec3 v=normalize(cross(c,u));u=cross(v,c);float k=dot(d,c);if(k<=0.)return 0.;vec2 q=abs(vec2(dot(d,v),dot(d,u))/k)-z;return 1.-smoothstep(0.,f,max(q.x,q.y));}
+vec3 env(vec3 d){float y=d.y;vec3 c=mix(vec3(.17,.175,.18),vec3(.07,.075,.085),smoothstep(-.3,.6,y));
+ c+=vec3(1.,.97,.93)*8.5*box(d,normalize(vec3(-.8,.75,.7)),vec3(0,1,0),vec2(.55,.7),.25);
+ c+=vec3(.9,.96,1.)*7.*box(d,normalize(vec3(1.,.15,.05)),vec3(0,1,0),vec2(.2,1.1),.12);
+ c+=vec3(1.)*1.1*box(d,vec3(0,1,0),vec3(0,0,1),vec2(.9),.5);return c;}
+vec3 cosd(vec3 n){float a=6.2831853*rnd(),z=1.-2.*rnd(),r=sqrt(1.-z*z);return normalize(n+vec3(r*cos(a),r*sin(a),z)*.999);}
+vec3 trace(vec3 ro,vec3 rd,mat2 M){vec3 T=vec3(1),p,n;float m;
+ for(int b=0;b<5;b++){vec3 o2=ro,d2=rd;o2.xz=M*o2.xz;d2.xz=M*d2.xz;
+  if(!hit(o2,d2,p,n,m)){if(rd.y<0.&&b>0){float t=(FL-ro.y)/rd.y;return T*mix(vec3(.26,.27,.27),env(rd),smoothstep(1.,6.,t));}return T*env(rd);}
+  n.xz=n.xz*M;vec3 q=p;q.xz=q.xz*M;
+  float rough=m==0.?.13:.09,F=(m==0.?.065:.04)+.94*pow(1.-max(dot(-rd,n),0.),5.);
+  if(rnd()<F){rd=normalize(reflect(rd,n)+rough*(cosd(n)-n)*.6);if(dot(rd,n)<0.)rd=reflect(rd,n);}
+  else{T*=m==0.?vec3(.013,.014,.016):m==1.?vec3(.90,.88,.84):vec3(.86,.17,.10);rd=cosd(n);}
+  ro=q+n*.002;}
+ return vec3(0);}
+/* 背景は実写と同じ明暗にする */
+vec3 back(float y){vec3 c[6]=vec3[6](BG);float k=clamp(y,0.,.9999)*5.;int i=int(k);return mix(c[i],c[i+1],fract(k));}
+vec3 lin(vec3 c){return pow(c,vec3(2.2));}
+vec3 tone(vec3 c){c*=.86;return pow(clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.),vec3(1./2.2));}
+void main(){s=uint(gl_FragCoord.x)*1973u+uint(gl_FragCoord.y)*9277u+uint(seed)*26699u;rnd();rnd();mat2 M=rot(-yaw);vec3 sum=vec3(0);
+ for(int i=0;i<8;i++){vec2 f=(gl_FragCoord.xy+vec2(rnd(),rnd()))/R,u=(f*2.-1.)*vec2(R.x/R.y,1.);
+  vec3 ro=vec3(0,.62,7.4),w=normalize(vec3(0,-.02,0)-ro),r=normalize(cross(w,vec3(0,1,0))),v=cross(r,w),rd=normalize(w*5.35+u.x*r+u.y*v);
+  vec3 o2=ro,d2=rd,p,n;float m;o2.xz=M*o2.xz;d2.xz=M*d2.xz;vec3 bg=back(1.-f.y);
+  if(hit(o2,d2,p,n,m))sum+=lin(tone(trace(ro,rd,M)));
+  else{vec3 col=lin(bg);if(rd.y<0.){vec3 g=ro+rd*(FL-ro.y)/rd.y;
+    // 床の影と、ぼんやりした映り込み
+    vec3 a=cosd(vec3(0,1,0));vec3 o3=g,d3=a;o3.xz=M*o3.xz;d3.xz=M*d3.xz;float sh=hit(o3,d3,p,n,m)?0.:1.;col*=mix(.12,1.,sh);
+    vec3 e=normalize(reflect(rd,vec3(0,1,0))+.05*(cosd(vec3(0,1,0))-vec3(0,1,0)));o3=g;d3=e;o3.xz=M*o3.xz;d3.xz=M*d3.xz;
+    if(hit(o3,d3,p,n,m))col=mix(col,lin(tone(trace(g,e,M))),.16);}
+   sum+=col;}}
+ o=vec4(sum/8.,1);}`;
+const FS2 = `#version 300 es
+precision highp float;uniform sampler2D S;uniform float n;out vec4 o;
+void main(){vec3 c=pow(texelFetch(S,ivec2(gl_FragCoord.xy),0).rgb/n,vec3(1./2.2));float d=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;o=vec4(c+d/255.,1);}`;
+const prog = f => { const p = gl.createProgram(); for (const [t, x] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, f]]) { const h = gl.createShader(t); gl.shaderSource(h, x); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h) } gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p)); return p };
+const post = (p, b) => fetch(p, { method: 'POST', body: b });
+try {
+  const bg = (await (await fetch('/bg')).json()).map(v => `vec3(${v.map(x => (x / 255).toFixed(4))})`).join(',');
+  const A = prog(FS.replace('BG', bg)), D = prog(FS2), acc = tex(1, W, H, gl.RGBA32F, gl.RGBA, null), fb = gl.createFramebuffer();
+  gl.getExtension('EXT_float_blend'); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, acc, 0); gl.viewport(0, 0, W, H);
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info'); await post('/log', gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+  for (const i of only ? only.split(',').map(Number) : Array.from({ length: N }, (_, i) => i)) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.useProgram(A); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+    const u = n => gl.getUniformLocation(A, n); gl.uniform1i(u('S'), 0); gl.uniform2f(u('R'), W, H); gl.uniform1f(u('yaw'), -.42 + i / N * Math.PI);
+    for (let k = 0; k < SPP / 8; k++) { gl.uniform1i(u('seed'), k + 1); gl.drawArrays(gl.TRIANGLES, 0, 3); if (k % 4 === 3) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4)) }
+    gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.useProgram(D); gl.uniform1i(gl.getUniformLocation(D, 'S'), 1); gl.uniform1f(gl.getUniformLocation(D, 'n'), SPP / 8); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    await post('/' + String(i).padStart(2, '0'), await new Promise(r => c.toBlob(r, 'image/webp', .86)));
+  }
+  await post('/end', '');
+} catch (e) { await post('/log', String(e)); await post('/end', '') }
+</script>
