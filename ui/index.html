@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BPSR Wardrobe</title>
-<link rel="stylesheet" href="style.css">
+<script src="theme.js"></script><link rel="stylesheet" href="style.css">
 </head>
 <body class="vacant">
 <svg hidden>
@@ -46,7 +46,7 @@
   </section>
   <section id="view">
     <div id="stage" aria-label="立ち絵。左右ドラッグで回転">
-      <canvas id="back"></canvas><img id="photo" alt="" draggable="false"><div id="sweep"></div><div id="gleam"></div>
+      <div id="shot"><div id="cut"><canvas id="back"></canvas><img id="photo" alt="" draggable="false"><div id="sweep"></div><div id="gleam"></div></div></div>
       <div class="spin"><button id="play"><svg><use/></svg></button><input id="turn" type="range" min="0" max="359" value="0" aria-label="向き"><button id="face" title="今の向きを、サムネと回転の始まりにする">正面にする</button></div>
     </div>
     <div id="plate">

@@ -35,7 +35,9 @@ const shown = () => { if (flat()) return 0; const n = shots.length; return n ? (
 /* 写真の左端の色を横へ伸ばし、背景と写真の境目をなくす */
 function place() {
   const m = shots[0], b = $('back'); if (!m?.naturalWidth || !fit(b)) return;
-  const W = $('stage').clientWidth, H = $('stage').clientHeight, k = H / m.naturalHeight;
+  const W = $('cut').clientWidth, H = $('cut').clientHeight;
+  // 背の高い姿や帽子がふちに掛からないよう、立ち絵は頭の上をあける
+  const k = H * (cur.frames && !flat() ? .93 : 1) / m.naturalHeight;
   const w = m.naturalWidth * k, h = m.naturalHeight * k, top = H - h;
   Object.assign($('photo').style, { width: w + 'px', height: h + 'px', left: (W - w) / 2 + 'px', top: top + 'px' });
   const t = document.createElement('canvas'); t.width = 1; t.height = 40;
@@ -94,10 +96,30 @@ function list() {
     o.ondblclick = () => { if (!slim()) copy() };
     const k = el('button', null, 'quick'); k.append(icon(kind === 'look' ? 'look' : 'hanger')); k.title = 'ゲームに反映'; k.setAttribute('aria-label', `${p.name}をゲームに反映`);
     k.onclick = () => { pick(p); copy() };
+    b.onpointermove = e => hover(p, e); b.onpointerleave = unhover;
     b.append(o, k); L.append(b);
   }
   if (!v.length && P.length) L.append(el('p', !K.length ? HOW[kind] : onlyFav && !q && !tag ? 'お気に入りはまだありません' : `条件に合う${NOUN[kind]}がありません`, 'nothing'));
   L.scrollTop = top;
+}
+/* 乗せたカードを右に出す。右のボタンへ向かう途中のカードには反応しないよう、動きがゆっくりになってから切り替える */
+let over = null;
+const unhover = () => { clearTimeout(over?.t); over = null };
+function hover(p, e) {
+  // 一覧のスクロールでカードのほうが動いたときは、選び直さない
+  if (e.pointerType !== 'mouse' || !(e.movementX || e.movementY)) return;
+  if (over?.p === p) { over.x = e.clientX; over.y = e.clientY; return }
+  unhover();
+  if (p === cur || slim() || e.buttons) return;
+  const h = over = { p, x: e.clientX, y: e.clientY };
+  const look = (x, y) => h.t = setTimeout(() => {
+    if (over !== h) return;
+    if (Math.hypot(h.x - x, h.y - y) > 20) return look(h.x, h.y);
+    over = null;
+    // 名前やタグの入力中に切り替えると、別のコーデに保存してしまう
+    if (!['name', 'tags'].includes(document.activeElement?.id) && !$('dlg').open && P.includes(p) && !slim()) pick(p);
+  }, 80);
+  look(h.x, h.y);
 }
 function pick(p) {
   if (cur !== p) { cur = p; ang = HOME; load() }
@@ -236,12 +258,25 @@ $('del').onclick = () => {
   }]]);
   $('dbt').lastElementChild.classList.add('bad');
 };
+const THEMES = [['dark', 'ダーク'], ['light', 'ライト'], ['midnight', 'ミッドナイト'], ['lavender', 'ラベンダー'], ['sakura', 'サクラ']];
+function themes() {
+  const w = el('div', null, 'themes'), g = el('div');
+  g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', '画面テーマ');
+  for (const [v, t] of THEMES) {
+    const l = el('label'), r = el('input'), i = el('i');
+    r.type = 'radio'; r.name = 'theme'; r.value = v; r.checked = document.documentElement.dataset.theme === v; i.dataset.theme = v; r.autofocus = r.checked;
+    r.onchange = () => { document.documentElement.dataset.theme = localStorage.theme = v };
+    l.append(r, i, el('span', t)); g.append(l);
+  }
+  w.append(el('span', '画面テーマ'), g);
+  return w;
+}
 $('menu').onclick = () => {
   const box = el('div', null, 'menu'), l = el('label', '表示倍率'), s = el('select');
   s.id = 'scale'; for (const [v, t] of [['auto', '自動'], ['80', '80%'], ['100', '100%'], ['125', '125%'], ['150', '150%']]) { const o = el('option', t); o.value = v; s.append(o) }
   s.value = localStorage.scale ?? 'auto'; s.onchange = () => { localStorage.scale = s.value; layout() }; l.append(s);
   const io = (label, act, cmd, msg) => { const w = el('div'), b = el('button', act, 'btn'); w.append(el('span', label), b); b.onclick = async () => { try { const r = await invoke(cmd); if (r === null) return; close(); await reload(); toast(msg(r)) } catch (e) { toast(String(e), 5000) } }; return w };
-  box.append(l, io('コーデとエステをすべて書き出す', '保存', 'backup', n => `${n}件を保存しました`),
+  box.append(themes(), l, io('コーデとエステをすべて書き出す', '保存', 'backup', n => `${n}件を保存しました`),
     io('書き出したファイルから戻す', '読み込む', 'restore', ([a, k]) => k ? `${a}件を追加しました（${k}件は登録済み）` : `${a}件を追加しました`));
   const a = el('div', null, 'about'), v = el('b', 'BPSR Wardrobe'), lic = el('button', 'ライセンス'), by = el('p', '制作：defoco'), x = el('button', 'X @defococo'), ln = el('div', null, 'links');
   x.title = 'https://x.com/defococo'; x.onclick = () => invoke('author').catch(toast); ln.append(x, lic);
@@ -272,6 +307,7 @@ $('fav').onclick = () => { onlyFav = true; list() };
 $('all').onclick = () => { onlyFav = false; list() };
 $('name').onchange = e => { cur.name = e.target.value.trim() || cur.name; save() };
 $('tags').onchange = e => { cur.tags = [...new Set(e.target.value.split(/[、,，\s]+/).filter(Boolean))].slice(0, 10); save() };
+for (const i of ['name', 'tags']) $(i).onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) e.target.blur() };
 $('star').onclick = () => { cur.fav = !cur.fav; save() };
 $('copy').onclick = copy;
 const playText = () => { $('play').querySelector('use').setAttribute('href', play ? '#i-pause' : '#i-play'); $('play').title = play ? '回転を止める' : '自動で回転'; $('play').setAttribute('aria-label', $('play').title) }; playText();
